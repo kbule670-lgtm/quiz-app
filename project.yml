@@ -19,6 +19,10 @@ targets:
       path: QuizApp/Info.plist
       properties:
         CFBundleDisplayName: 277定制专用题app
+        # 注意：XcodeGen 生成的 Info.plist 会把版本号写死成 1.0/1，
+        # settings 里的 MARKETING_VERSION 单独写不生效，版本必须写在这里
+        CFBundleShortVersionString: 1.1.0
+        CFBundleVersion: 10
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
