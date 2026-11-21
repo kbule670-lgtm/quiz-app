@@ -7,6 +7,8 @@ struct QuizView: View {
     @Environment(\.dismiss) private var dismiss
     let session: QuizSession
 
+    @State private var fillText = ""  // 填空题输入框内容（换题时清空）
+
     private let letters = ["A", "B", "C", "D", "E"]
 
     var body: some View {
@@ -69,7 +71,7 @@ struct QuizView: View {
                     Text("第 \(session.cursor + 1) / \(session.total) 题")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text(q.isMulti ? "多选题" : (q.options.count == 2 ? "判断题" : "单选题"))
+                    Text(q.isFillIn ? "填空题" : (q.isMulti ? "多选题" : (q.options.count == 2 ? "判断题" : "单选题")))
                         .font(.caption)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
@@ -79,34 +81,54 @@ struct QuizView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    if q.isFillIn && !session.answered {
+                        Text("输入答案后点提交")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Text(q.stem)
                     .font(.title3)
                     .bold()
-                ForEach(q.options.indices, id: \.self) { i in
-                    Button {
-                        if q.isMulti { session.toggle(i) } else { session.choose(i) }
-                    } label: {
-                        HStack {
-                            Text(letters[i]).bold()
-                            Text(q.options[i])
-                            Spacer()
-                            if q.isMulti && session.selectedSet.contains(i) {
-                                Image(systemName: "checkmark.circle.fill")
-                            }
-                        }
-                        .padding()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .modifier(OptionSurface(color: optionColor(i, q: q),
-                                                answered: session.answered))
+                if q.isFillIn {
+                    // 填空题：没有选项按钮，输入框＋提交按钮
+                    TextField("在这里输入答案", text: $fillText)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .disabled(session.answered)
+                        .onSubmit { submitFillIn() }
+                    if !session.answered {
+                        Button("提交答案") { submitFillIn() }
+                            .primaryGlassButton()
+                            .disabled(fillText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    .disabled(session.answered)
-                    .foregroundStyle(.primary)
-                }
-                if q.isMulti && !session.answered {
-                    Button("提交答案") { session.submitMulti() }
-                        .primaryGlassButton()
-                        .disabled(session.selectedSet.isEmpty)
+                } else {
+                    ForEach(q.options.indices, id: \.self) { i in
+                        Button {
+                            if q.isMulti { session.toggle(i) } else { session.choose(i) }
+                        } label: {
+                            HStack {
+                                Text(letters[i]).bold()
+                                Text(q.options[i])
+                                Spacer()
+                                if q.isMulti && session.selectedSet.contains(i) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                }
+                            }
+                            .padding()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .modifier(OptionSurface(color: optionColor(i, q: q),
+                                                    answered: session.answered))
+                        }
+                        .disabled(session.answered)
+                        .foregroundStyle(.primary)
+                    }
+                    if q.isMulti && !session.answered {
+                        Button("提交答案") { session.submitMulti() }
+                            .primaryGlassButton()
+                            .disabled(session.selectedSet.isEmpty)
+                    }
                 }
                 if session.answered {
                     if wasCorrect(q) {
@@ -128,9 +150,16 @@ struct QuizView: View {
             }
             .padding()
         }
+        .onChange(of: session.cursor) { fillText = "" }
+    }
+
+    private func submitFillIn() {
+        guard !fillText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        session.submitFillIn(fillText)
     }
 
     private func wasCorrect(_ q: Question) -> Bool {
+        if q.isFillIn { return session.lastFillInCorrect }
         if q.isMulti { return session.selectedSet == Set(q.answerIndices) }
         return session.selectedIndex == q.answerIndex
     }

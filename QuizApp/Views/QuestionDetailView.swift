@@ -9,7 +9,8 @@ struct QuestionDetailView: View {
     private let letters = ["A", "B", "C", "D", "E"]
 
     private var typeText: String {
-        question.isMulti ? "多选题" : (question.options.count == 2 ? "判断题" : "单选题")
+        question.isFillIn ? "填空题"
+            : (question.isMulti ? "多选题" : (question.options.count == 2 ? "判断题" : "单选题"))
     }
 
     private func isCorrectOption(_ i: Int) -> Bool {
@@ -33,24 +34,42 @@ struct QuestionDetailView: View {
                     .font(.title3)
                     .bold()
                     .textSelection(.enabled)
-                VStack(spacing: 10) {
-                    ForEach(question.options.indices, id: \.self) { i in
-                        HStack(alignment: .top) {
-                            Text(letters[i]).bold()
-                            Text(question.options[i])
-                            Spacer()
-                            if isCorrectOption(i) {
+                if question.isFillIn {
+                    // 填空题没有选项列表，直接显示可接受的文字答案
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(question.fillAnswers, id: \.self) { a in
+                            HStack {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(.green)
+                                Text(a)
+                                Spacer()
                             }
+                            .padding()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.green.opacity(0.18),
+                                        in: RoundedRectangle(cornerRadius: 12))
                         }
-                        .padding()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            isCorrectOption(i) ? Color.green.opacity(0.18)
-                                               : Color(.secondarySystemBackground),
-                            in: RoundedRectangle(cornerRadius: 12)
-                        )
+                    }
+                } else {
+                    VStack(spacing: 10) {
+                        ForEach(question.options.indices, id: \.self) { i in
+                            HStack(alignment: .top) {
+                                Text(letters[i]).bold()
+                                Text(question.options[i])
+                                Spacer()
+                                if isCorrectOption(i) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(.green)
+                                }
+                            }
+                            .padding()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                isCorrectOption(i) ? Color.green.opacity(0.18)
+                                                   : Color(.secondarySystemBackground),
+                                in: RoundedRectangle(cornerRadius: 12)
+                            )
+                        }
                     }
                 }
                 Text("正确答案：\(question.correctAnswerText)")

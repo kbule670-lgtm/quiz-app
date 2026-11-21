@@ -44,6 +44,7 @@ final class IncrementalInserter {
     }
 
     static func typeName(of dto: QuestionDTO) -> String {
+        if dto.isFillIn { return "填空" }
         if dto.isMulti { return "多选" }
         if dto.options == ["正确", "错误"] { return "判断" }
         return "单选"
@@ -59,11 +60,14 @@ final class IncrementalInserter {
             guard let key = q.sourceKey, key.hasPrefix(fingerprint + "#") else { continue }
             knownKeys.insert(key)
             countByKey[key, default: 0] += 1
+            // 填空题的字母答案位是占位 0：重建哈希时字母答案留空串、文字答案算进去，
+            // 口径与 contentHash(for:) 一致，否则老填空题会被当成新题重复入库
             let hash = q.contentHash ?? QuestionImporter.contentHash(
                 stem: q.stem, options: q.options,
-                answerText: QuestionImporter.answerText(isMulti: q.isMulti,
-                                                         answerIndex: q.answerIndex,
-                                                         answerIndices: q.answerIndices))
+                answerText: q.isFillIn ? "" : QuestionImporter.answerText(
+                    isMulti: q.isMulti, answerIndex: q.answerIndex,
+                    answerIndices: q.answerIndices),
+                fillAnswers: q.isFillIn ? q.fillAnswers : [])
             knownHashes.insert(hash)
         }
     }
@@ -137,7 +141,9 @@ final class IncrementalInserter {
                                  isMulti: item.dto.isMulti,
                                  answerIndices: item.dto.answerIndices,
                                  batchID: batch, importedAt: now,
-                                 sourceKey: key, contentHash: hash)
+                                 sourceKey: key, contentHash: hash,
+                                 isFillIn: item.dto.isFillIn,
+                                 fillAnswers: item.dto.fillAnswers)
                 context.insert(q)
                 insertedQuestions.append(q)
                 pendingHashes.append(hash)
@@ -436,6 +442,7 @@ struct ImportView: View {
                 "指标｜原清理规则｜关闭重复短行删除｜新清理规则",
                 "判断题解析成功数｜\(legacy.judgeSuccess)｜\(noShort.judgeSuccess)｜\(meta.judgeSuccess)",
                 "多选题解析成功数｜\(legacy.multiSuccess)｜\(noShort.multiSuccess)｜\(meta.multiSuccess)",
+                "填空题解析成功数｜\(legacy.fillInSuccess)｜\(noShort.fillInSuccess)｜\(meta.fillInSuccess)",
                 "「正确」行删除数｜\(legacy.correctDeleted)｜0｜\(meta.correctDeleted)",
                 "「错误」行删除数｜\(legacy.wrongDeleted)｜0｜\(meta.wrongDeleted)",
                 "异常块数｜\(legacy.abnormalBlocks)｜\(noShort.abnormalBlocks)｜\(meta.abnormalBlocks)",
@@ -467,7 +474,7 @@ struct ImportView: View {
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(q.stem).lineLimit(1)
-                Text("\(q.isMulti ? "多选" : (q.options.count == 2 ? "判断" : "单选")) · 刷过 \(q.totalAttempts) 次，对 \(q.correctAttempts) 次")
+                Text("\(q.isFillIn ? "填空" : (q.isMulti ? "多选" : (q.options.count == 2 ? "判断" : "单选"))) · 刷过 \(q.totalAttempts) 次，对 \(q.correctAttempts) 次")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -626,6 +633,7 @@ struct ImportView: View {
     }
 
     private static func typeName(of dto: QuestionDTO) -> String {
+        if dto.isFillIn { return "填空" }
         if dto.isMulti { return "多选" }
         if dto.options == ["正确", "错误"] { return "判断" }
         return "单选"
@@ -1075,7 +1083,10 @@ struct ImportView: View {
             var item: [String: Any] = ["stem": q.stem,
                                        "options": q.options,
                                        "explanation": q.explanation]
-            if q.isMulti {
+            if q.isFillIn {
+                // 填空题：answerIndex 是占位 0，字母答案是假的，导出文字答案数组
+                item["answers"] = q.fillAnswers
+            } else if q.isMulti {
                 item["answers"] = q.answerIndices.sorted().map { letter($0) }
             } else {
                 item["answer"] = letter(q.answerIndex)

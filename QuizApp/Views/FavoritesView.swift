@@ -29,7 +29,7 @@ struct FavoritesView: View {
                         ForEach(favorites) { q in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(q.stem).lineLimit(2)
-                                Text("\(q.isMulti ? "多选" : (q.options.count == 2 ? "判断" : "单选")) · 正确答案 \(q.correctAnswerText)")
+                                Text("\(q.isFillIn ? "填空" : (q.isMulti ? "多选" : (q.options.count == 2 ? "判断" : "单选"))) · 正确答案 \(q.correctAnswerText)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
