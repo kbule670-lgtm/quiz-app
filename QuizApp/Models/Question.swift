@@ -22,6 +22,10 @@ final class Question {
     // 解析器升级后靠它跨版本防重复。两者都以数据库实际记录为准，不另存检查点。
     var sourceKey: String? = nil
     var contentHash: String? = nil
+    // 填空题（10 版加，均为带默认值的可选/空字段，老数据不动，不触发重量级迁移）：
+    // isFillIn 为真时 options 留空、answerIndex 占位 0，答案走 fillAnswers 文字数组。
+    var isFillIn: Bool = false
+    var fillAnswers: [String] = []
 
     // 刷题统计
     var totalAttempts: Int   // 刷过几次
@@ -36,8 +40,11 @@ final class Question {
         wrongCount > 0 && masterStreak < Self.requiredStreak
     }
 
-    // 正确答案的字母表示：单选一个字母，多选如「A、C」
+    // 正确答案的文字表示：单选一个字母，多选如「A、C」，填空题显示文字答案（多个用「、」连）
     var correctAnswerText: String {
+        if isFillIn {
+            return fillAnswers.joined(separator: "、")
+        }
         let letters = ["A", "B", "C", "D", "E"]
         func letter(_ i: Int) -> String { letters.indices.contains(i) ? letters[i] : "?" }
         if isMulti {
@@ -50,7 +57,8 @@ final class Question {
          explanation: String = "", deckName: String = "默认题库",
          isMulti: Bool = false, answerIndices: [Int] = [],
          batchID: String? = nil, importedAt: Date? = nil,
-         sourceKey: String? = nil, contentHash: String? = nil) {
+         sourceKey: String? = nil, contentHash: String? = nil,
+         isFillIn: Bool = false, fillAnswers: [String] = []) {
         self.id = UUID()
         self.stem = stem
         self.options = options
@@ -64,6 +72,8 @@ final class Question {
         self.isFavorite = false
         self.sourceKey = sourceKey
         self.contentHash = contentHash
+        self.isFillIn = isFillIn
+        self.fillAnswers = fillAnswers
         self.totalAttempts = 0
         self.correctAttempts = 0
         self.wrongCount = 0
