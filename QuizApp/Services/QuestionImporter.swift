@@ -3,11 +3,13 @@ import Foundation
 // 导入前的数据形态：跟 Question 一样，只是还没进数据库
 struct QuestionDTO {
     var stem: String
-    var options: [String] // 单选/多选 2-5 个，判断 2 个
-    var answerIndex: Int // 单选答案 0-4（多选时占位 0）
+    var options: [String] // 单选/多选 2-5 个，判断 2 个，填空 0 个
+    var answerIndex: Int // 单选答案 0-4（多选时占位 0，填空时占位 0）
     var explanation: String
     var isMulti: Bool = false
     var answerIndices: [Int] = [] // 多选的正确答案集合
+    var isFillIn: Bool = false
+    var fillAnswers: [String] = [] // 填空题可接受的文字答案（多个都算对）
 }
 
 enum ImportError: LocalizedError {
@@ -66,7 +68,9 @@ enum QuestionImporter {
     // sourceKey = 文件指纹 + 版本 + 块后缀，只在同版本内做续导/去重；
     // 版本变了不沿用旧检查点，靠内容哈希层防重复（见 ImportView 的插入器）。
     // v3（8.ipa）：选项标记容错（字母后无分隔符也认）+ 无标记粘连启发式劈开。
-    static let parserVersion = 3
+    // v4（10 版）：填空题解析（题干空白标记识别 + 文字答案抠取）；不升版的话，
+    // 同一文件重导会在检查点层跳过之前解析失败的填空块，填空题永远进不来。
+    static let parserVersion = 4
 
     static func sourceKey(fingerprint: String, suffix: String) -> String {
         "\(fingerprint)#v\(parserVersion)#\(suffix)"
@@ -78,18 +82,26 @@ enum QuestionImporter {
     // 内容哈希（跨版本防重复用）：归一化白名单只有三样——
     // 全角转半角、连续空白/换行折叠成单个空格、首尾 trim。
     // 严禁删改标点/数字/字母：题干只差一个数字就是不同的题，哈希必须不同。
-    static func contentHash(stem: String, options: [String], answerText: String) -> String {
+    // 填空题的答案是文字：fillAnswers 也算进哈希（题干相同、答案不同就是不同的题），
+    // 字母答案位留空串，免得占位 0 被算成答案 A。
+    static func contentHash(stem: String, options: [String], answerText: String,
+                            fillAnswers: [String] = []) -> String {
         let parts = [normalizeForHash(stem)]
             + options.map { normalizeForHash($0) }
             + [normalizeForHash(answerText)]
+            + fillAnswers.map { normalizeForHash($0) }
         return SHA256.hex(Data(parts.joined(separator: "\u{1}").utf8))
     }
 
     static func contentHash(for dto: QuestionDTO) -> String {
-        contentHash(stem: dto.stem, options: dto.options,
-                    answerText: answerText(isMulti: dto.isMulti,
-                                           answerIndex: dto.answerIndex,
-                                           answerIndices: dto.answerIndices))
+        if dto.isFillIn {
+            return contentHash(stem: dto.stem, options: dto.options,
+                               answerText: "", fillAnswers: dto.fillAnswers)
+        }
+        return contentHash(stem: dto.stem, options: dto.options,
+                           answerText: answerText(isMulti: dto.isMulti,
+                                                  answerIndex: dto.answerIndex,
+                                                  answerIndices: dto.answerIndices))
     }
 
     // 从已存的 Question 行重建答案字母串（与 DTO 口径一致）
@@ -233,6 +245,30 @@ enum QuestionImporter {
                            answerIndices: indices.sorted())
     }
 
+    // 填空题校验：题干非空、至少 1 个非空文字答案；options 留空、answerIndex 占位 0
+    static func dtoFillIn(stem: String, fillAnswers: [String],
+                          explanation: String, line: Int) throws -> QuestionDTO {
+        let s = stem.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else {
+            throw ImportError.badFormat("第 \(line) 行题干是空的")
+        }
+        let answers = fillAnswers
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !answers.isEmpty else {
+            throw ImportError.badFormat("第 \(line) 行填空题没有答案（要写「答案：xxx」）")
+        }
+        return QuestionDTO(stem: s, options: [], answerIndex: 0, explanation: explanation,
+                           isFillIn: true, fillAnswers: answers)
+    }
+
+    // 填空答案行拆多个可接受答案：分隔符只认 、/；/;/|/，逗号不拆（答案本身可能含逗号）
+    static func splitFillAnswers(_ raw: String) -> [String] {
+        raw.components(separatedBy: CharacterSet(charactersIn: "、；;|/"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
     // MARK: - 归一化
 
     // OCR 常见误认先归一化：全角方括号/圆括号/【】、全角数字、全角字母都换成半角，
@@ -333,13 +369,15 @@ enum QuestionImporter {
             guard var c = candidate(from: m, in: ns) else { continue }
             var score = c.kind.baseScore
             if c.hint != nil { score += 3 }
-            // 其后（到下一个候选或 600 字内）有没有合理选项结构
+            // 其后（到下一个候选或 600 字内）有没有合理题目结构：
+            // 选项结构（A、B 按序）或填空空白标记（____/＿＿/（ ）），有就 +3
             let winStart = m.range.upperBound
             let winEnd = min(ns.length,
                              mi + 1 < matches.count ? matches[mi + 1].range.location : winStart + 600)
             if winEnd > winStart {
                 let window = ns.substring(with: NSRange(location: winStart, length: winEnd - winStart))
                 if hasOptionStructure(window) { score += 3 }
+                if hasBlankMarker(window) { score += 3 }
             }
             // 前面刚出现过答案行（上一题刚结束的强信号）
             let backStart = max(0, m.range.location - 48)
@@ -358,6 +396,14 @@ enum QuestionImporter {
             result.append(c)
         }
         return result
+    }
+
+    // 窗口里有没有填空空白标记：连续下划线（半角/全角）或空括号（归一化后括号都是半角）
+    static func hasBlankMarker(_ window: String) -> Bool {
+        guard let re = try? NSRegularExpression(
+            pattern: #"_{2,}|＿{2,}|\(\s*\)"#) else { return false }
+        return re.firstMatch(in: window,
+                             range: NSRange(location: 0, length: (window as NSString).length)) != nil
     }
 
     // 窗口里有没有选项结构：A、B 两个标记按序出现，或「正确/错误」成对出现
@@ -679,6 +725,15 @@ enum QuestionImporter {
                            typeHint: String?) throws -> QuestionDTO {
         var block = rawBlock
 
+        // 0) 填空题先分流：答案是文字不是字母，字母答案那套正则会误抠
+        // （如答案 DNA 里的 D、答案「对流层」里的「对」），必须在抠字母答案之前走。
+        // 触发条件：题型标记写了填空，或题干含空白标记且一个 A–E 选项标记都没有。
+        if typeHint == "填空"
+            || (hasBlankMarker(block)
+                && optionMarkers(in: block, bns: block as NSString).isEmpty) {
+            return try parseFillInBlock(block, index: bi)
+        }
+
         // 1) 判断题文字答案先抠：答案：正确 / 答案：错误（也可能是 对/错）
         var judgeAnswerLetter: String? = nil
         if let jm = firstMatch("(?:答案|正确答案)[ \\t]*[:：][ \\t]*(正确|错误|对|错)", in: block) {
@@ -768,6 +823,40 @@ enum QuestionImporter {
         let single = answerLetters.first ?? judgeAnswerLetter ?? ""
         return try dto(stem: stem, options: options, answerLetter: single,
                        explanation: explanation, line: bi + 1)
+    }
+
+    // 填空单块解析：不要求选项，题干里的空白标记原样保留；
+    // 答案从「答案：xxx」行抠文字，多个答案按 、/；/;/|/ 拆（见 splitFillAnswers）。
+    // 顺序与 parseBlock 一致：先抠答案、再抠解析，答案行在解析行之后也能抠到。
+    private static func parseFillInBlock(_ rawBlock: String, index bi: Int) throws -> QuestionDTO {
+        var block = rawBlock
+        // 1) 答案行：答案：xxx（只抠到行尾，不跨行）
+        guard let am = firstMatch("(?:答案|正确答案)[ \\t]*[:：][ \\t]*([^\\n]+)", in: block) else {
+            throw ImportError.badFormat("第 \(bi + 1) 题填空题没找到答案（要写「答案：xxx」）")
+        }
+        let rawAnswer = (block as NSString).substring(with: am.range(at: 1))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        block = replace(block, range: am.range, with: "")
+        let answers = splitFillAnswers(rawAnswer)
+        guard !answers.isEmpty else {
+            throw ImportError.badFormat("第 \(bi + 1) 题填空题答案是空的")
+        }
+        // 2) 解析：解析：……一直到这道题结束（与 parseBlock 第 3 步同口径）
+        var explanation = ""
+        if let em = firstMatch(#"(?:解析|答案解析|试题解析)[ \t]*[:：]"#, in: block) {
+            let s = (em.range.location + em.range.length)
+            explanation = ((block as NSString).substring(from: s))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            block = (block as NSString).substring(to: em.range.location)
+        }
+        // 3) 剩下就是题干：题型标记要是没被题号正则吃掉（比如单独占了一行），从开头摘掉
+        var stem = block.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let tm = firstMatch("^[\\[(（](?:单选|多选|判断|填空)[\\]\\)）][ \\t]*", in: stem) {
+            stem = replace(stem, range: tm.range, with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return try dtoFillIn(stem: stem, fillAnswers: answers,
+                             explanation: explanation, line: bi + 1)
     }
 
     // 选项标记两遍扫描（见 parseBlock 第 5 步注释）

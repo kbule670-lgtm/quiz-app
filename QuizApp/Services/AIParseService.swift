@@ -402,7 +402,8 @@ enum AIParseService {
 
     private struct AIRaw: Decodable {
         var stem: String
-        var options: [String]
+        // 填空题没有选项：options 缺省时按 [] 解码，别让一道填空题拖垮整段 JSON
+        var options: [String]?
         var answer: String
         var type: String?
         var explanation: String?
@@ -416,10 +417,10 @@ enum AIParseService {
         要求：
         1. 只输出一个 JSON 数组，不要输出任何其他文字，不要用 markdown 代码块包裹。
         2. 数组每个元素格式：{"stem":"题干","options":["选项一","选项二"],"answer":"A","type":"single"}
-        3. type 只能是 single（单选）、multi（多选）、judge（判断）三者之一。
-        4. 判断题型：原文有 [题号](单选)/(多选)/(判断) 这类标记的按标记；没有标记时，答案只有一个字母是 single，两个及以上是 multi；选项只有「正确/错误」的是 judge。
-        5. 选项最多 5 个（A 到 E），按原文顺序放进 options，不要带 "A." 这样的前缀。
-        6. answer 写正确答案的字母：单选和判断写一个（如 "A"），多选连着写（如 "BCDE"）。
+        3. type 只能是 single（单选）、multi（多选）、judge（判断）、fill（填空）四者之一。
+        4. 判断题型：原文有 [题号](单选)/(多选)/(判断)/(填空) 这类标记的按标记；没有标记时，答案只有一个字母是 single，两个及以上是 multi；选项只有「正确/错误」的是 judge；题干里有 ____、＿＿、（ ）这类空白、没有选项的是 fill。
+        5. 选项最多 5 个（A 到 E），按原文顺序放进 options，不要带 "A." 这样的前缀；填空题没有选项，options 写 []。
+        6. answer 写正确答案：单选和判断写一个字母（如 "A"），多选连着写（如 "BCDE"）；填空写答案文字，多个可接受答案用、分隔（如 "光合作用、呼吸作用"），题干里的空白标记原样保留在 stem 里。
         7. 忽略水印（比如斜着压在正文上的"微信小程序：NJFU马院"）、页眉页脚、广告、页码等不是题目的文字；识别错的字按上下文改对。
         8. 原文里没有明确答案的题不要编答案，直接跳过它。
 
@@ -486,19 +487,27 @@ enum AIParseService {
         }
         let letters = Array(Set(answer.filter { "ABCDE".contains($0) })).sorted().map { String($0) }
         let explanation = raw.explanation ?? ""
+        let options = raw.options ?? []
+        if type == "fill" {
+            // 填空题：answer 是文字答案（多个用、分隔），options 为空
+            return try QuestionImporter.dtoFillIn(
+                stem: raw.stem,
+                fillAnswers: QuestionImporter.splitFillAnswers(raw.answer),
+                explanation: explanation, line: line)
+        }
         if type == "judge" {
             // 判断题选项不合规（不是 2 个）时，用标准的 正确/错误 兜底
-            let options = raw.options.count == 2 ? raw.options : ["正确", "错误"]
-            return try QuestionImporter.dto(stem: raw.stem, options: options,
+            let judgeOptions = options.count == 2 ? options : ["正确", "错误"]
+            return try QuestionImporter.dto(stem: raw.stem, options: judgeOptions,
                                             answerLetter: letters.first ?? "",
                                             explanation: explanation, line: line)
         }
         if type == "multi" || letters.count > 1 {
-            return try QuestionImporter.dtoMulti(stem: raw.stem, options: raw.options,
+            return try QuestionImporter.dtoMulti(stem: raw.stem, options: options,
                                                  answerLetters: letters,
                                                  explanation: explanation, line: line)
         }
-        return try QuestionImporter.dto(stem: raw.stem, options: raw.options,
+        return try QuestionImporter.dto(stem: raw.stem, options: options,
                                         answerLetter: letters.first ?? "",
                                         explanation: explanation, line: line)
     }

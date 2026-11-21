@@ -99,7 +99,7 @@ if !blankPages.isEmpty {
 lines.append(" 空白/低字符页：\(blankPages.map(String.init).joined(separator: "、"))")
 }
 lines.append("B. 清理：删除 \(cleanup.removedTotal) 行（短行重复 \(cleanup.removedShortRepeat)、长行重复 \(cleanup.removedLongRepeat)、边缘带重复 \(cleanup.removedEdgeRepeat)、回退 \(cleanup.removedFallback)）；「正确」行 \(cleanup.judgeCorrectBefore)→\(cleanup.judgeCorrectAfter)、「错误」行 \(cleanup.judgeWrongBefore)→\(cleanup.judgeWrongAfter)；题号候选 \(cleanup.markersBefore)→\(cleanup.markersAfter)")
-lines.append("C. 切题：候选 \(splitCandidates)、确认题块 \(splitBlocks)（单选 \(blocksByType["单选"] ??  0)、多选 \(blocksByType["多选"] ??  0)、判断 \(blocksByType["判断"] ??  0)）、异常块 \(abnormalBlocks)、低置信块 \(lowConfidenceBlocks)、未入块文本 \(unblockedChars) 字")
+lines.append("C. 切题：候选 \(splitCandidates)、确认题块 \(splitBlocks)（单选 \(blocksByType["单选"] ??  0)、多选 \(blocksByType["多选"] ??  0)、判断 \(blocksByType["判断"] ??  0)、填空 \(blocksByType["填空"] ??  0)）、异常块 \(abnormalBlocks)、低置信块 \(lowConfidenceBlocks)、未入块文本 \(unblockedChars) 字")
 lines.append("D. 入库：普通解析新入 \(insertedRule)、AI 新入 \(insertedAI)、已存在跳过 \(skippedExisting)、未救回 \(unrecovered)")
 if !missingByStage.isEmpty {
 lines.append(numbersContinuous ? "题号归因（编号连续资料）：": "题号归因（编号不连续，仅疑似提示）：")
@@ -242,6 +242,7 @@ var ruleName: String
 var judgeSuccess = 0
 var multiSuccess = 0
 var singleSuccess = 0
+var fillInSuccess = 0 // 填空题解析成功数（可入库数见 insertableCount，填空题计入其中）
 var correctDeleted = 0
 var wrongDeleted = 0
 var abnormalBlocks = 0
@@ -284,7 +285,9 @@ result.blocks = parsed.blocks.count
 result.abnormalBlocks = parsed.skipped.count
 + parsed.items.filter(\.suspect).count
 for item in parsed.items {
-if item.dto.isMulti {
+if item.dto.isFillIn {
+result.fillInSuccess += 1
+} else if item.dto.isMulti {
 result.multiSuccess += 1
 } else if item.dto.options == ["正确", "错误"] {
 result.judgeSuccess += 1
@@ -320,7 +323,9 @@ result.blocks = parsed.blocks.count
 result.abnormalBlocks = parsed.skipped.count
 + parsed.items.filter(\.suspect).count
 for item in parsed.items {
-if item.dto.isMulti {
+if item.dto.isFillIn {
+result.fillInSuccess += 1
+} else if item.dto.isMulti {
 result.multiSuccess += 1
 } else if item.dto.options == ["正确", "错误"] {
 result.judgeSuccess += 1
