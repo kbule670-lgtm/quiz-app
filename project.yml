@@ -21,8 +21,8 @@ targets:
         CFBundleDisplayName: 277定制专用题app
         # 注意：XcodeGen 生成的 Info.plist 会把版本号写死成 1.0/1，
         # settings 里的 MARKETING_VERSION 单独写不生效，版本必须写在这里
-        CFBundleShortVersionString: 1.1.0
-        CFBundleVersion: 10
+        CFBundleShortVersionString: 1.1.1
+        CFBundleVersion: 11
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -44,8 +44,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.kabule.quizapp
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         VERSIONING_SYSTEM: apple-generic
-        MARKETING_VERSION: 1.1.0
-        CURRENT_PROJECT_VERSION: 10
+        MARKETING_VERSION: 1.1.1
+        CURRENT_PROJECT_VERSION: 11
         CFBundleDisplayName: 277定制专用题app
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
