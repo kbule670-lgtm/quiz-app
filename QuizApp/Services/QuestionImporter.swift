@@ -869,7 +869,7 @@ enum QuestionImporter {
         var sepGreedy: [NSTextCheckingResult] = []
         for m in sep {
             let letter = bns.substring(with: m.range(at: 1))
-            if letter == allLetters[sepGreedy.count] { sepGreedy.append(m) }
+            if sepGreedy.count < allLetters.count && letter == allLetters[sepGreedy.count] { sepGreedy.append(m) }
         }
         if sepGreedy.count >= 2 { return sepGreedy }
         // 第二遍：行首「字母+汉字」无分隔符形式
@@ -882,7 +882,7 @@ enum QuestionImporter {
         var rejectedSep: [NSTextCheckingResult] = []
         for m in all {
             let letter = bns.substring(with: m.range(at: 1))
-            if letter == allLetters[merged.count] {
+            if merged.count < allLetters.count && letter == allLetters[merged.count] {
                 merged.append(m)
             } else if sep.contains(where: { $0.range.location == m.range.location }) {
                 rejectedSep.append(m)
