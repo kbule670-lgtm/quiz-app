@@ -219,14 +219,15 @@ struct ImportView: View {
         var items: [Question]
     }
 
-    // 按导入批次分组：新导入的在前；老数据没有批次号，按题库名归组垫底
+    // 按导入批次分组：新导入的在前；老数据没有批次号，按题库名归组垫底。
+    // 标题用分类名（13 版）：没名字的老数据统一显示「未命名题库」。
     private var batches: [Batch] {
         let grouped = Dictionary(grouping: questions) { q in
-            q.batchID ?? "legacy-\(q.deckName)"
+            q.batchID ?? "legacy-\(q.categoryName)"
         }
         return grouped.map { key, items in
             Batch(id: key,
-                  title: items.first?.deckName ?? "题库",
+                  title: items.first?.categoryName ?? "题库",
                   date: items.compactMap(\.importedAt).max(),
                   items: items)
         }
@@ -404,7 +405,7 @@ struct ImportView: View {
     private func deleteBatch(_ batch: Batch) {
         let targets: [Question]
         if batch.id.hasPrefix("legacy-") {
-            targets = questions.filter { $0.batchID == nil && $0.deckName == batch.title }
+            targets = questions.filter { $0.batchID == nil && $0.categoryName == batch.title }
         } else {
             targets = questions.filter { $0.batchID == batch.id }
         }

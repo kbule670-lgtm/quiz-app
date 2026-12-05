@@ -26,7 +26,7 @@ struct QuestionDetailView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
                         .background(Color(.secondarySystemBackground), in: Capsule())
-                    Text(question.deckName)
+                    Text(question.categoryName)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
