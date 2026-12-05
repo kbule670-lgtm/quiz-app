@@ -671,6 +671,18 @@ struct ImportView: View {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             defer { DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false } }
+            // 14.ipa：导入全程声明后台任务——锁屏/切后台后系统多给时间收尾，
+            // 已入库的段不受影响；在途的段靠流式入库 + 原始响应日志续跑。
+            var bgTask: UIBackgroundTaskIdentifier = .invalid
+            bgTask = await MainActor.run {
+                UIApplication.shared.beginBackgroundTask(withName: "刷题导入") {
+                    UIApplication.shared.endBackgroundTask(bgTask)
+                }
+            }
+            defer {
+                let id = bgTask
+                Task { @MainActor in UIApplication.shared.endBackgroundTask(id) }
+            }
             do {
                 let data = try Data(contentsOf: url)
                 let fingerprint = QuestionImporter.sha256Hex(data)
@@ -800,12 +812,14 @@ struct ImportView: View {
             switch mode {
             case .cloud:
                 modeStats = try await loadCloud(text: text, provider: provider,
-                                                inserter: inserter, status: status)
+                                                inserter: inserter, fingerprint: fingerprint,
+                                                status: status)
             case .local where LocalAIParseService.isAvailable:
                 modeStats = try await loadLocal(text: text, inserter: inserter, status: status)
             case .smart:
                 modeStats = await loadSmart(text: text, provider: provider,
-                                            inserter: inserter, status: status)
+                                            inserter: inserter, fingerprint: fingerprint,
+                                            status: status)
             default:
                 // 普通解析；选了本地 AI 但设备忽然不可用时也落到这里
                 modeStats = await loadNormal(text: text, inserter: inserter, mode: mode)
@@ -904,10 +918,13 @@ struct ImportView: View {
 
     private static func loadCloud(text: String, provider: AIProvider,
                                   inserter: IncrementalInserter,
+                                  fingerprint: String,
                                   status: @escaping (String) -> Void) async throws -> ImportStats {
         let suffixes = await inserter.existingSuffixes
         let outcome = try await AIParseService.parse(
             text: text, provider: provider, existingSuffixes: suffixes,
+            rawLogDir: DocumentImporter.archiveDir(fingerprint: fingerprint)
+                .appendingPathComponent("ai-raw"),
             onChunk: { keyed in await inserter.insert(keyed) },
             progress: { cur, total in status("云端 AI 解析中 第 \(cur)/\(total) 段") })
         await inserter.noteAlreadySkipped(suffixes: outcome.skippedExistingSuffixes)
@@ -948,6 +965,7 @@ struct ImportView: View {
     // 智能解析：普通解析全量先行 → 失败块/可疑块进 AI 修复队列 → 修不好如实计数
     private static func loadSmart(text: String, provider: AIProvider,
                                   inserter: IncrementalInserter,
+                                  fingerprint: String,
                                   status: @escaping (String) -> Void) async -> ImportStats {
         var stats = ImportStats()
         let r = QuestionImporter.parseDetailed(text)
@@ -1027,6 +1045,8 @@ struct ImportView: View {
                 } else {
                     outcome = try await AIParseService.repair(
                         blocks: blocks, provider: provider,
+                        rawLogDir: DocumentImporter.archiveDir(fingerprint: fingerprint)
+                            .appendingPathComponent("ai-raw"),
                         onChunk: { keyed in await inserter.insert(keyed) },
                         progress: { cur, total in status("AI 修复中（云端）第 \(cur)/\(total) 组") })
                 }
