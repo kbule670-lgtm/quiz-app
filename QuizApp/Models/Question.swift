@@ -11,6 +11,14 @@ final class Question {
     var answerIndex: Int    // 正确答案是第几个（0-3，对应 A-D）
     var explanation: String // 解析，可空
     var deckName: String    // 哪次导入的题库
+    // 分类名（13 版）：就是导入时用的题库名（源文件名去掉扩展名）。
+    // 老数据如果没名字（空串，或建模型时的默认值「默认题库」），
+    // 文件指纹里没有文件名、推不出来，统一显示「未命名题库」，不丢题。
+    // 纯派生、不存库，所以不用做数据迁移。
+    var categoryName: String {
+        let t = deckName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (t.isEmpty || t == "默认题库") ? "未命名题库" : t
+    }
     var batchID: String?    // 导入批次（同一次导入同一个值）；老数据为 nil，按 deckName 分组
     var importedAt: Date?   // 导入时间（分组排序用）；老数据为 nil
     var isMulti: Bool       // 多选题（答案不止一个）
