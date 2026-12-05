@@ -20,7 +20,7 @@ struct ContentView: View {
         var id: String { name }
     }
 
-    var categories: [Category] {
+    private var categories: [Category] {
         let grouped = Dictionary(grouping: questions, by: \.categoryName)
         return grouped.map { name, items in
             (name: name, count: items.count,
