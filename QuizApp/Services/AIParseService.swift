@@ -132,7 +132,7 @@ struct ChunkJob {
 struct ConcurrentChunkRunner {
     var maxConcurrent = 3
     var maxRetries = 2
-    var transport: (String) async throws -> [QuestionDTO]
+    var transport: (ChunkJob) async throws -> [QuestionDTO]
     var sleep: (UInt64) async -> Void = { ns in try? await Task.sleep(nanoseconds: ns) }
 
     enum FinalState {
@@ -140,7 +140,11 @@ struct ConcurrentChunkRunner {
         case failed
     }
 
-    func run(jobs: [ChunkJob], progress: @escaping (Int, Int) -> Void) async -> [FinalState] {
+    // 14.ipa 流式入库：每段完成立即通过 onResult 交付（调用方当场入库），
+    // 不等全部段跑完——进程中途被杀，已回来的段都已落盘，只丢在途的段。
+    // onResult 只负责交付，不碰统计；统计仍由调用方在 run 返回后按 states 算。
+    func run(jobs: [ChunkJob], onResult: ((Int, FinalState) async -> Void)? = nil,
+             progress: @escaping (Int, Int) -> Void) async -> [FinalState] {
         guard !jobs.isEmpty else { return [] }
         var results: [FinalState] = Array(repeating: .failed, count: jobs.count)
         var done = 0
@@ -159,6 +163,7 @@ struct ConcurrentChunkRunner {
                     let j = next; next += 1
                     group.addTask { (j, await self.runOne(jobs[j])) }
                 }
+                if let onResult { await onResult(i, state) }
             }
         }
         return results
@@ -168,9 +173,9 @@ struct ConcurrentChunkRunner {
         var attempt = 0
         while true {
             do {
-                let dtos = try await transport(job.text)
+                let dtos = try await transport(job)
                 guard !dtos.isEmpty else { return .failed }  // 空结果按永久失败，调用方回退
-                return .aiSuccess(attribute(dtos, to: job))
+                return .aiSuccess(Self.attribute(dtos, to: job))
             } catch {
                 if attempt < maxRetries && Self.isRetryable(error) {
                     await sleep(Self.backoffNanos(error: error, attempt: attempt))
@@ -183,7 +188,8 @@ struct ConcurrentChunkRunner {
     }
 
     // 归属：返回题数与段内块数恰好相等时逐块归属（续导最细），否则整段共用段后缀
-    private func attribute(_ dtos: [QuestionDTO], to job: ChunkJob) -> [KeyedDTO] {
+    // 14.ipa：改成静态方法，磁盘日志恢复路径复用同一条归属规则
+    static func attribute(_ dtos: [QuestionDTO], to job: ChunkJob) -> [KeyedDTO] {
         if !job.blockIndices.isEmpty && dtos.count == job.blockIndices.count {
             return zip(dtos, job.blockIndices).map {
                 KeyedDTO(dto: $0.0, keySuffix: "b\($0.1)", origin: .ai)
@@ -259,6 +265,7 @@ enum AIParseService {
     // 每段完成即通过 onChunk 交给插入器落盘，闪退最多丢在途的一段。
     static func parse(text: String, provider: AIProvider,
                       existingSuffixes: Set<String> = [],
+                      rawLogDir: URL? = nil,
                       onChunk: (([KeyedDTO]) async -> Void)? = nil,
                       progress: @escaping (Int, Int) -> Void) async throws -> Outcome {
         let (key, model) = try credentials(provider: provider)
@@ -304,15 +311,32 @@ enum AIParseService {
             if skippedExisting.isEmpty { throw ImportError.empty }
             return outcome    // 全部命中检查点：没有新活，直接返回
         }
+        // 14.ipa：先从磁盘原始响应日志恢复已调过 AI 但没来得及入库的段
+        // （不重新调接口、不重复扣费）；再跑其余段，每段完成立即入库。
+        if let rawLogDir {
+            try? FileManager.default.createDirectory(at: rawLogDir,
+                                                     withIntermediateDirectories: true)
+            let recovered = recoverLoggedChunks(jobs: jobs, rawLogDir: rawLogDir)
+            for item in recovered.items {
+                outcome.aiSuccessChunks += 1
+                outcome.keyed += item.keyed
+                if let onChunk { await onChunk(item.keyed) }
+            }
+            jobs = recovered.remaining
+        }
+        guard !jobs.isEmpty else { return outcome }  // 全从日志恢复了，没有新活
         let runner = ConcurrentChunkRunner(transport: makeTransport(provider: provider,
-                                                                    apiKey: key, model: model))
-        let states = await runner.run(jobs: jobs, progress: progress)
+                                                                    apiKey: key, model: model,
+                                                                    rawLogDir: rawLogDir))
+        let states = await runner.run(jobs: jobs, onResult: { _, state in
+            if case .aiSuccess(let keyed) = state, let onChunk { await onChunk(keyed) }
+        }, progress: progress)
         for (job, state) in zip(jobs, states) {
             switch state {
             case .aiSuccess(let keyed):
+                // 已在 onResult 里入库，这里只记统计，不再重复回调
                 outcome.aiSuccessChunks += 1
                 outcome.keyed += keyed
-                if let onChunk { await onChunk(keyed) }
             case .failed:
                 outcome.fallbackChunks += 1
                 // 回退本地解析器：救回的按规则导入计，救不回的按块计未救回
@@ -335,6 +359,7 @@ enum AIParseService {
 
     // 智能模式的云端修复：只发失败/可疑块（每组 ≤4 块），共用同一个并发执行器
     static func repair(blocks: [RawBlock], provider: AIProvider,
+                       rawLogDir: URL? = nil,
                        onChunk: (([KeyedDTO]) async -> Void)? = nil,
                        progress: @escaping (Int, Int) -> Void) async throws -> RepairOutcome {
         let (key, model) = try credentials(provider: provider)
@@ -346,16 +371,32 @@ enum AIParseService {
                                  blockIndices: slice.map { $0.index },
                                  suffix: "r\(slice.first!.index)-\(slice.last!.index)"))
         }
-        let runner = ConcurrentChunkRunner(transport: makeTransport(provider: provider,
-                                                                    apiKey: key, model: model))
-        let states = await runner.run(jobs: jobs, progress: progress)
         var result = RepairOutcome()
+        // 14.ipa：先恢复磁盘日志里的段，再跑其余段；每段完成立即入库
+        if let rawLogDir {
+            try? FileManager.default.createDirectory(at: rawLogDir,
+                                                     withIntermediateDirectories: true)
+            let recovered = recoverLoggedChunks(jobs: jobs, rawLogDir: rawLogDir)
+            for item in recovered.items {
+                result.keyed += item.keyed
+                result.repairedBlocks += item.job.blockIndices
+                if let onChunk { await onChunk(item.keyed) }
+            }
+            jobs = recovered.remaining
+        }
+        guard !jobs.isEmpty else { return result }  // 全从日志恢复了，没有新活
+        let runner = ConcurrentChunkRunner(transport: makeTransport(provider: provider,
+                                                                    apiKey: key, model: model,
+                                                                    rawLogDir: rawLogDir))
+        let states = await runner.run(jobs: jobs, onResult: { _, state in
+            if case .aiSuccess(let keyed) = state, let onChunk { await onChunk(keyed) }
+        }, progress: progress)
         for (job, state) in zip(jobs, states) {
             switch state {
             case .aiSuccess(let keyed):
+                // 已在 onResult 里入库，这里只记统计，不再重复回调
                 result.keyed += keyed
                 result.repairedBlocks += job.blockIndices
-                if let onChunk { await onChunk(keyed) }
             case .failed:
                 result.failedBlocks += job.blockIndices
             }
@@ -374,10 +415,13 @@ enum AIParseService {
     }
 
     private static func makeTransport(provider: AIProvider, apiKey: String,
-                                      model: String) -> (String) async throws -> [QuestionDTO] {
-        { chunk in
-            let dtos = try await parseChunk(chunk, provider: provider,
-                                            apiKey: apiKey, model: model)
+                                      model: String, rawLogDir: URL? = nil)
+        -> (ChunkJob) async throws -> [QuestionDTO] {
+        { job in
+            let dtos = try await parseChunk(job.text, provider: provider,
+                                            apiKey: apiKey, model: model,
+                                            rawLogURL: rawLogDir?
+                                                .appendingPathComponent(job.suffix + ".json"))
             if dtos.isEmpty { throw AIError.badResponse("这一段没解析出题目") }
             return dtos
         }
@@ -430,7 +474,8 @@ enum AIParseService {
     }
 
     private static func parseChunk(_ chunk: String, provider: AIProvider,
-                                   apiKey: String, model: String) async throws -> [QuestionDTO] {
+                                   apiKey: String, model: String,
+                                   rawLogURL: URL? = nil) async throws -> [QuestionDTO] {
         let prompt = makePrompt(chunk)
         guard let url = URL(string: provider.baseURL + "/chat/completions") else {
             throw AIError.badResponse("接口地址不对")
@@ -446,12 +491,44 @@ enum AIParseService {
             url: url, body: body,
             headers: ["Content-Type": "application/json",
                       "Authorization": "Bearer \(apiKey)"])
+        if let rawLogURL {
+            // 14.ipa：原始响应先落盘再解析——进程中途被杀，下次重导直接读这份
+            // 日志恢复，不再重新调接口扣费；原子写，写一半的文件不会出现。
+            try? data.write(to: rawLogURL, options: [.atomic])
+        }
         if status != 200 {
             throw AIError.http(status, String(data: data, encoding: .utf8) ?? "")
         }
         let decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
         guard let content = decoded.choices.first?.message.content else {
             throw AIError.badResponse("没有返回内容")
+        }
+        return try decodeQuestions(from: content)
+    }
+
+    // 14.ipa：从磁盘原始响应日志恢复已调过 AI 但没来得及入库的段。
+    // 解不出来的日志（写坏/格式不对/解出 0 道）当作没恢复，走正常任务重新调接口。
+    private static func recoverLoggedChunks(jobs: [ChunkJob], rawLogDir: URL)
+        -> (items: [(job: ChunkJob, keyed: [KeyedDTO])], remaining: [ChunkJob]) {
+        var items: [(job: ChunkJob, keyed: [KeyedDTO])] = []
+        var remaining: [ChunkJob] = []
+        for job in jobs {
+            let url = rawLogDir.appendingPathComponent(job.suffix + ".json")
+            guard let data = try? Data(contentsOf: url),
+                  let dtos = try? decodeLoggedResponse(data),
+                  !dtos.isEmpty else {
+                remaining.append(job)
+                continue
+            }
+            items.append((job: job, keyed: ConcurrentChunkRunner.attribute(dtos, to: job)))
+        }
+        return (items, remaining)
+    }
+
+    private static func decodeLoggedResponse(_ data: Data) throws -> [QuestionDTO] {
+        let decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
+        guard let content = decoded.choices.first?.message.content else {
+            throw AIError.badResponse("日志里没有返回内容")
         }
         return try decodeQuestions(from: content)
     }
